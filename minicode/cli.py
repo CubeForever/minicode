@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .agent import MODES, Agent, Interrupted
+from .agent import HOOK_EVENTS, MODES, Agent, Interrupted
 from .checkpoints import CheckpointManager, prune_checkpoint_roots
 from .config import apply_restricted_config, load_config
 from .llm import LLMError, make_provider
@@ -286,26 +286,29 @@ def _build_agent(cfg, provider, session, ui, mcp_manager=None) -> Agent:
         work_cwd = cwd or cfg.cwd
         sub_shell = ShellState(work_cwd, detect_shell(cfg.shell))
         defn = agents.get((subagent_type or "").lower())
+        # 只读 registry 每次 factory 只建一次。此前 `picked or ...` 的回退
+        # 与 else 分支各建一次(同一函数内重复实例化全套工具),自定义子代理
+        # 还会额外建一份全量 registry——派一次子代理最多建 3 份。
+        read_only_registry = build_registry(sub_shell, read_only=True)
         if defn is not None:
             sub_provider = provider
             if defn.get("model"):
                 sub_provider = make_provider(dataclasses.replace(cfg,
                                                                  model=defn["model"]))
-            all_tools = build_registry(sub_shell)
             allowed = {t.strip().lower().replace("_", "")
                        for t in (defn.get("tools") or "").split(",") if t.strip()}
             if allowed:
-                picked = [t for t in all_tools.tools.values()
+                # 只有声明了 tools 限定时才需要全量 registry 来做过滤
+                picked = [t for t in build_registry(sub_shell).tools.values()
                           if t.name.lower().replace("_", "") in allowed]
-                tools = picked or list(build_registry(sub_shell,
-                                                      read_only=True).tools.values())
+                tools = picked or list(read_only_registry.tools.values())
             else:
-                tools = list(build_registry(sub_shell, read_only=True).tools.values())
+                tools = list(read_only_registry.tools.values())
             sub_registry = ToolRegistry(tools)
             sub_system = defn["prompt"] or SUBAGENT_PROMPT.format(cwd=work_cwd)
         else:
             sub_provider = provider
-            sub_registry = build_registry(sub_shell, read_only=True)
+            sub_registry = read_only_registry
             sub_system = SUBAGENT_PROMPT.format(cwd=work_cwd)
         sub = Agent(sub_provider, sub_session, sub_ui, cfg, sub_registry,
                     max_iterations=15)
@@ -828,11 +831,21 @@ MENTION_RE = None  # compiled lazily
 
 def _expand_mentions(text: str, agent: Agent) -> object:
     """@path mentions: attach file contents (text) or image blocks (visual)
-    to the user message. Non-existent paths stay untouched."""
+    to the user message. Non-existent paths stay untouched.
+
+    v0.26.8 修:此前正则 `@([\\w\\-./\\\\ \\u4e00-\\u9fff]+?)` 把**空格**放进
+    了字符类,而 `token.strip('"')` 是死代码——字符类不含引号,正则永远
+    匹配不到引号,所以"用引号包住含空格路径"这个语义实际不存在:
+      - `@foo bar.txt`   → 惰性匹配在空格处收口,只取到 "foo"(不是文件名)
+      - `@"foo bar.txt"` → `"` 不在字符类内,整个 mention 不匹配
+    两种写法都静默失败。现改为显式支持引号形式(含空格的唯一可靠写法),
+    未加引号的路径不再吞空格——与 shell 的引用惯例一致。
+    """
     import re as _re
     global MENTION_RE
     if MENTION_RE is None:
-        MENTION_RE = _re.compile(r"@([\w\-./\\ \u4e00-\u9fff]+?)(?=\s|$)")
+        MENTION_RE = _re.compile(
+            r'@(?:"([^"\n]+)"|\'([^\'\n]+)\'|([\w\-./\\\u4e00-\u9fff]+))')
     from .tools.fs import IMAGE_TYPES, _read_text
     import base64 as _b64
 
@@ -840,7 +853,8 @@ def _expand_mentions(text: str, agent: Agent) -> object:
     texts, images = [], []
     seen = set()
     for m in MENTION_RE.finditer(text):
-        token = m.group(1).strip().strip('"').strip("'")
+        # 三个捕获组依次为 "双引号" / '单引号' / 裸路径;只取非 None 的那个
+        token = next((g for g in m.groups() if g is not None), "").strip()
         if not token or token in seen:
             continue
         p = (cwd / token).resolve() if not Path(token).is_absolute() else Path(token)
@@ -1165,14 +1179,12 @@ def _command(line: str, agent: Agent, ui: UI, prompt_cwd: Path) -> bool:
     elif name == "/hooks":
         hooks = getattr(agent.config, "hooks", {}) or {}
         if not hooks:
-            ui.plain("  未配置任何 hooks。可挂事件：session_start / user_prompt_submit /")
-            ui.plain("  pre_tool_use / post_tool_use / stop / subagent_stop / pre_compact / turn_end")
+            ui.plain("  未配置任何 hooks。可挂事件：")
+            ui.plain("  " + " / ".join(HOOK_EVENTS))
             ui.plain(gray("  在 ~/.minicode.json 或 .minicode.json 的 \"hooks\" 键配置；"
                           "支持 matcher 过滤、timeout 与 {\"decision\": \"block\"/\"approve\"} 决策协议"))
         else:
-            for event in ("session_start", "user_prompt_submit", "pre_tool_use",
-                          "post_tool_use", "stop", "subagent_stop", "pre_compact",
-                          "turn_end"):
+            for event in HOOK_EVENTS:
                 if event not in hooks:
                     continue
                 ui.plain(cyan(f"  {event}"))

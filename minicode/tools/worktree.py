@@ -1,15 +1,19 @@
-"""Worktree 并行探索(v0.26 第一版:只读场景)。
+"""Worktree 并行探索与并行实现。
 
-为 N 个调查任务各创建一个独立的 git worktree(基于当前 HEAD),派只读
-子代理并行调查,汇总报告后清理 worktree。
+`WorktreeExploreTool`(只读):为 N 个调查任务各创建一个独立的 git worktree
+(基于当前 HEAD),派只读子代理并行调查,汇总报告后清理 worktree。
 
-v0.26 范围限定(与审查共识一致):
-- **只读**:子代理用只读 registry,不写任何文件——不需要 _record_hit
+`WorktreeImplementTool`(写权限,N 选 1):两路 worktree 各自实现方案,用
+`check` 命令客观选优后**只把胜出方案逐文件应用回主仓**(不做自动合并——
+合并正确性验证成本极高,而选出最优一路并应用语义清晰)。详见该类文档。
+
+范围与边界:
+- **只读版**:子代理用只读 registry,不写任何文件——不需要 _record_hit
   跳过(skills.py 方案 C)、不需要独立 CheckpointManager、无合并策略;
-- **并行实现(写权限 + 多方案取优)留给 v0.26 后续**——那才需要 hits
-  跳过与合并机制;
-- 只用于"有多个可行方向"的调查任务——单一最优路径的任务用
-  dispatch_agent 即可,worktree 的 N 倍成本换不来收益;
+- **写权限版**(v0.26.3 起,早期版本曾记为"留给后续"):检查点建在
+  worktree 内部随删除,应用回主仓后自动做零污染验证;
+- 只用于"有多个可行方向"的任务——单一最优路径用 dispatch_agent 即可,
+  worktree 的 N 倍成本换不来收益;
 - 基于当前 HEAD 的**已提交状态**——未提交改动不在探索范围内。
 
 worktree 与 hits(方案 C,v0.25.3 定稿):子代理加载技能**会**把命中写
@@ -197,29 +201,50 @@ _LANE_SKIP = ("__pycache__", ".pytest_cache", ".minicode", ".git",
 
 
 def _lane_paths(worktree: Path) -> List[str]:
-    """lane 相对 HEAD 的改动路径(porcelain,已过滤运行副产物)。
+    """lane 相对 HEAD 的改动路径(已过滤运行副产物)。
 
     过滤是必需的:check 命令(如 python -c)会生成 __pycache__,
     不分青红皂白地应用会撞上目录复制/权限问题,也污染零污染验证。
 
-    已知局限(v0.26.4 记录):git 对含中文/特殊字符的路径会做 C 风格
-    转义(\344\270\255 形式),strip('"') 只去引号不解转义——这类路径会
-    被静默跳过(罕见;根治需改用 git status --porcelain=-z 的 NUL
-    分隔输出)。绝大多数 ASCII 路径不受影响。
+    v0.26.8 修复(v0.26.4 记录为"已知局限",现根治):此前用
+    `status --porcelain` 的**人类可读**格式,git 会对含中文/特殊字符的
+    路径做 C 风格转义(`\\344\\270\\255` 形式),`strip('"')` 只去引号
+    不解转义,于是返回的是字面量 `\\344\\270\\255.py` 而非真实文件名。
+    危害不只是"跳过":Windows 上反斜杠是路径分隔符,应用/零污染校验
+    会拿这个伪路径去比对与拼路径,直接错乱。
+
+    改用 `--porcelain -z`(NUL 分隔、**不做任何转义**),原样得到 UTF-8
+    路径。注意 -z 下重命名/复制条目是两个 NUL 字段(`R  new\\0old\\0`)。
+
+    重命名的**旧路径必须收进结果**:`_apply_lane` 的语义是"worktree 里
+    存在 → 复制,不存在 → 主仓删除",旧路径在 worktree 已不存在,收进来
+    才会让主仓把旧文件删掉。若跳过旧路径,主仓会同时留着旧文件与新文件
+    ——重命名只传播了一半,零污染校验也会因路径集不匹配而失败。
+    复制(C)不收旧路径:源文件仍在,收进来会多算一次"新增",同样破坏校验。
     """
-    st = _git(["status", "--porcelain"], worktree)
+    st = _git(["status", "--porcelain", "-z"], worktree)
+    if st.returncode != 0:
+        return []
+    fields = st.stdout.decode("utf-8", "replace").split("\x00")
     paths: List[str] = []
-    for ln in st.stdout.decode("utf-8", "replace").splitlines():
-        if len(ln) < 4:
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
             continue
-        raw = ln[3:].strip()
-        path = raw.strip('"')
-        if not path or raw.endswith("/"):
-            continue
-        parts = Path(path).parts
-        if any(part in _LANE_SKIP for part in parts):
-            continue
-        paths.append(path)
+        status = entry[:2]
+        path = entry[3:]
+        extra: List[str] = []
+        if status.strip().startswith(("R", "C")):
+            if i < len(fields):
+                extra = [fields[i]]
+                i += 1
+            if not status.strip().startswith("R"):
+                extra = []          # 复制:源文件仍在,不收旧路径(见上文)
+        keep = [p for p in [path] + extra if p and not p.endswith("/")
+                and not any(part in _LANE_SKIP for part in Path(p).parts)]
+        paths.extend(keep)
     return paths
 
 

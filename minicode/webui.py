@@ -26,7 +26,7 @@ from typing import List, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import session as session_mod
-from .agent import MODES, Agent
+from .agent import HOOK_EVENTS, MODES, Agent
 from .llm import LLMError
 from .session import Session
 from .ui import UI
@@ -878,9 +878,7 @@ class WebUIServer:
                                   "user_prompt_submit / pre_tool_use / post_tool_use / "
                                   "stop / subagent_stop / pre_compact / turn_end"}
             lines = []
-            for event in ("session_start", "user_prompt_submit", "pre_tool_use",
-                          "post_tool_use", "stop", "subagent_stop", "pre_compact",
-                          "turn_end"):
+            for event in HOOK_EVENTS:
                 if event not in hooks:
                     continue
                 lines.append(event)

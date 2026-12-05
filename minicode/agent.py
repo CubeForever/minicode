@@ -25,6 +25,21 @@ MODE_ALIASES = {"yolo": "full-access"}  # legacy name kept for compatibility
 AUTO_KINDS = {"read", "meta"}   # never prompt for these
 WRITE_KINDS = {"write"}         # auto-approved in accept-edits mode
 MUTATING_KINDS = {"write", "bash"}
+
+# 合法 hook 事件名。此前这份清单在 cli.py(/hooks 帮助)与 webui.py
+# (Web 版 /hooks)各有一份字面量,加上实际 `_run_hook(...)` 调用点共三处
+# 各自维护——新增事件时极易只改一处。收敛为唯一来源后,展示端直接引用,
+# 并有测试钉住"实际触发的事件必须都在此表内"(见 test_hook_events)。
+HOOK_EVENTS = (
+    "session_start",        # 会话启动(含恢复)
+    "user_prompt_submit",   # 提 prior 提交;可拦回提示词
+    "pre_tool_use",         # 工具执行前;可 block / approve
+    "post_tool_use",        # 工具执行后;stdout 作为反馈回给模型
+    "stop",                 # 成功回合结束
+    "subagent_stop",        # 子代理结束
+    "pre_compact",          # 上下文压缩前
+    "turn_end",             # 每回合收尾(成功/失败都触发)
+)
 PLAN_BLOCK_MSG = ("Plan mode is active: read-only. Investigate the codebase and present "
                   "an implementation plan; do not modify files.")
 PLAN_SUFFIX = ("\n\n# Plan mode\n"

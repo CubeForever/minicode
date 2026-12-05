@@ -264,6 +264,20 @@ try:
 except (OSError, subprocess.SubprocessError) as _e:
     check("智能体工作日志未入库（.workbuddy/）", False, f"无法执行 git: {_e}")
 
+# ---------- 15. ARCHITECTURE.md 覆盖全部顶层模块（v0.26.8） ----------
+# 背景:架构信息原本分散在 README 架构树与 CONTRIBUTING 项目地图,没有
+# 独立设计文档(v0.21 审查 P2-6)。新增 ARCHITECTURE.md 后,同样需要门禁
+# 保证它不随时间漂移——新增顶层模块而文档没提,和"测试数写错"是同类问题。
+try:
+    _arch = read("ARCHITECTURE.md")
+    _mods = [p.name for p in (ROOT / "minicode").glob("*.py")
+             if not p.name.startswith("__")]
+    _missing_arch = [m for m in sorted(_mods) if m not in _arch]
+    check("ARCHITECTURE.md 覆盖全部顶层模块", not _missing_arch,
+          f"缺: {_missing_arch}")
+except OSError as _e:
+    check("ARCHITECTURE.md 覆盖全部顶层模块", False, f"无法读取: {_e}")
+
 # ---------- 结果 ----------
 print()
 if FAILURES:
