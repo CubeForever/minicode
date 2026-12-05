@@ -751,19 +751,55 @@ $("#cmdHint").addEventListener("click", e => {          // 点击提示直接填
 });
 
 /* ---------------- 侧边栏：会话管理 ---------------- */
+/* 搜索状态独立于数据：refreshSessions() 重新拉取后仍保留当前筛选词，
+   否则重命名/归档一次就把用户正在输入的搜索清空。 */
+let sessData = { sessions: [], archived: [] };
+let sessQuery = "";
+
+function markHits(title, q) {
+  /* 标题里的命中片段着色。esc() 先行，标记用 <mark class="sess-hit">，
+     故不会再引入注入面——esc 转义后 q 不可能拼出标签。 */
+  const safe = esc(title);
+  if (!q) return safe;
+  const needle = esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  try {
+    return safe.replace(new RegExp(`(${needle})`, "ig"),
+      '<mark class="sess-hit">$1</mark>');
+  } catch (e) { return safe; }
+}
+
 async function refreshSessions() {
   try {
-    const d = await fetch("/api/sessions",
-      {}).then(r => r.json());
-    const box = $("#sessions");
-    box.innerHTML = "";
-    const mkRow = (s, archived) => {
-      const row = el("div", "sess-row" + (s.name === activeSession ? " active" : ""));
-      const b = el("button", "sess",
-        `<span class="sess-title">${esc(s.title)}</span>` +
-        `<span class="sess-time mono">${esc(s.time)}</span>`);
-      b.title = `${s.title}（${s.time}）`;
-      b.addEventListener("click", () => openSession(s.name, archived));
+    sessData = await fetch("/api/sessions", {}).then(r => r.json());
+    renderSessions();
+  } catch (e) { /* 服务未就绪时静默 */ }
+}
+
+function renderSessions() {
+  const box = $("#sessions");
+  box.innerHTML = "";
+  const q = sessQuery.trim().toLowerCase();
+  const all = sessData.sessions || [];
+  const arch = sessData.archived || [];
+  if (!all.length && !arch.length) {
+    box.innerHTML = `<div class="side-empty">暂无历史会话</div>`;
+    return;
+  }
+  const match = s => !q || (s.title || "").toLowerCase().includes(q)
+                       || (s.time || "").toLowerCase().includes(q);
+  const sessions = all.filter(match);
+  const archived = arch.filter(match);
+  if (q && !sessions.length && !archived.length) {
+    box.innerHTML = `<div class="side-empty">没有匹配「${esc(sessQuery.trim())}」的会话</div>`;
+    return;
+  }
+  const mkRow = (s, archived) => {
+    const row = el("div", "sess-row" + (s.name === activeSession ? " active" : ""));
+    const b = el("button", "sess",
+      `<span class="sess-title">${markHits(s.title, q)}</span>` +
+      `<span class="sess-time mono">${esc(s.time)}</span>`);
+    b.title = `${s.title}（${s.time}）`;
+    b.addEventListener("click", () => openSession(s.name, archived));
       const acts = el("span", "sess-acts");
       if (!archived) {
         acts.appendChild(actBtn("✎", "重命名", () => renameSession(s, row)));
@@ -779,20 +815,25 @@ async function refreshSessions() {
       row.appendChild(acts);
       return row;
     };
-    if (!(d.sessions || []).length && !(d.archived || []).length) {
-      box.innerHTML = `<div class="side-empty">暂无历史会话</div>`;
+    if (q) {
+      /* 搜索态：命中数提示 + 平铺结果。跨日期分组会掩盖"命中了什么"，
+         且分组标签本身不携带筛选信息，故搜索时不做分组。 */
+      const total = sessions.length + archived.length;
+      box.appendChild(el("div", "sess-count mono", `${total} 个匹配`));
+      for (const s of archived) box.appendChild(mkRow(s, true));
+      for (const s of sessions) box.appendChild(mkRow(s, false));
       return;
     }
-    if (d.archived && d.archived.length) {
+    if (archived.length) {
       box.appendChild(el("div", "sess-group", "已归档"));
-      for (const s of d.archived) box.appendChild(mkRow(s, true));
+      for (const s of archived) box.appendChild(mkRow(s, true));
       box.appendChild(el("div", "sess-group", "未归档"));
     }
     // 按日期分组：今天 / 近 7 天 / 更早
     const groups = [[], [], []];
     const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
     const weekStart = dayStart.getTime() - 6 * 86400000;
-    for (const s of d.sessions || []) {
+    for (const s of sessions) {
       const ts = (s.ts || 0) * 1000;
       if (ts >= dayStart.getTime()) groups[0].push(s);
       else if (ts >= weekStart) groups[1].push(s);
@@ -804,14 +845,49 @@ async function refreshSessions() {
       box.appendChild(el("div", "sess-group", names[i]));
       for (const s of items) box.appendChild(mkRow(s, false));
     });
-  } catch (e) { /* 服务未就绪时静默 */ }
 }
 function actBtn(glyph, title, fn, danger) {
   const b = el("button", danger ? "danger" : "", glyph);
-  b.title = title;
-  b.addEventListener("click", ev => { ev.stopPropagation(); fn(); });
+  b.title = title;  b.addEventListener("click", ev => { ev.stopPropagation(); fn(); });
   return b;
 }
+
+/* ---------------- 快捷键帮助 ---------------- */
+const KEYS = [
+  ["Ctrl / ⌘ + K", "搜索历史会话"],
+  ["Ctrl / ⌘ + /", "打开 / 关闭本帮助"],
+  ["Enter", "发送（Shift+Enter 换行）"],
+  ["Esc", "停止当前回合 / 关闭弹窗 / 拒绝签核"],
+  ["/", "斜杠命令（输入框内自动提示）"],
+  ["!", "命令直通本地执行（不经模型）"],
+  ["@", "附加文件或图片给模型"],
+];
+function toggleKeysHelp() {
+  const m = $("#keysModal");
+  if (!m.hidden) { m.hidden = true; input.focus(); return; }
+  $("#keysBody").innerHTML = KEYS.map(([k, d]) =>
+    `<div class="keys-row"><kbd>${esc(k)}</kbd><span>${esc(d)}</span></div>`).join("");
+  showModal("#keysModal");
+}
+
+/* 会话搜索框：纯前端筛选（会话清单已在内存），输入即渲染，无需请求。
+   Esc 清空并把焦点还给输入框；空词时隐藏清除钮。 */
+const sessSearch = $("#sessSearch");
+const sessClear = $("#sessSearchClear");
+function setSessQuery(v) {
+  sessQuery = v;
+  sessClear.hidden = !v;
+  renderSessions();
+}
+sessSearch.addEventListener("input", () => setSessQuery(sessSearch.value));
+sessSearch.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    e.stopPropagation();            // 不让全局 Esc 顺带关掉侧栏抽屉
+    if (sessSearch.value) setSessQuery("");
+    else input.focus();
+  }
+});
+sessClear.addEventListener("click", () => { sessSearch.value = ""; setSessQuery(""); sessSearch.focus(); });
 async function sessionOp(path, body) {
   try {
     await api(path, body);
@@ -891,6 +967,7 @@ async function openSettings() {
   } catch (e) { /* 静默 */ }
 }
 $("#btnSettings").addEventListener("click", openSettings);
+$("#btnKeys").addEventListener("click", toggleKeysHelp);
 $("#model").addEventListener("click", openSettings);
 
 /* ---------------- 扩展面板：分页签管理（技能/插件/子智能体/命令/MCP） ---------------- */
@@ -1079,6 +1156,21 @@ document.querySelectorAll(".modal").forEach(m => {
   });
 });
 document.addEventListener("keydown", e => {
+  /* 全局快捷键：仅在焦点不在可编辑控件时响应，避免抢走正常输入。
+     Ctrl/Cmd+K → 搜索会话；Ctrl/Cmd+/ → 快捷键帮助。 */
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey && !e.shiftKey) {
+    const tag = (e.target && e.target.tagName) || "";
+    const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT"
+                    || (e.target && e.target.isContentEditable);
+    if (e.key.toLowerCase() === "k" && !editing) {
+      e.preventDefault();
+      document.body.classList.add("side-open");
+      sessSearch.focus(); sessSearch.select();
+      return;
+    }
+    if (e.key === "/" && !editing) { e.preventDefault(); toggleKeysHelp(); return; }
+  }
   if (e.key !== "Escape") return;
   let closed = false;
   document.querySelectorAll(".modal:not([hidden])").forEach(m => {

@@ -35,6 +35,13 @@
 
   <div class="side-section">
     <div class="side-label mono">历史会话</div>
+    <div class="sess-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+      <input id="sessSearch" type="search" placeholder="搜索会话…" spellcheck="false"
+             autocomplete="off" aria-label="搜索历史会话">
+      <button id="sessSearchClear" class="sess-clear" type="button" hidden
+              aria-label="清除搜索">✕</button>
+    </div>
     <div class="session-list" id="sessions" role="list">
       <div class="side-empty">暂无历史会话</div>
     </div>
@@ -42,6 +49,10 @@
 
   <div class="side-foot">
     <span class="mono">本地运行 · 零依赖</span>
+    <button id="btnKeys" class="side-settings" title="快捷键（Ctrl/⌘ + /）" aria-label="查看快捷键">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="7" y1="15" x2="17" y2="15"/></svg>
+      快捷键
+    </button>
     <button id="btnSettings" class="side-settings" title="模型 API 配置" aria-label="打开模型设置">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
       设置
@@ -231,6 +242,14 @@
     <div class="detail-body" id="detailBody">
       <div class="side-empty">加载中…</div>
     </div>
+  </div>
+</div>
+
+<!-- 快捷键帮助 -->
+<div class="modal" role="dialog" aria-modal="true" id="keysModal" hidden>
+  <div class="modal-card modal-narrow">
+    <div class="modal-head"><b>快捷键</b><button class="iconbtn" data-close aria-label="关闭">✕</button></div>
+    <div class="keys-body" id="keysBody"></div>
   </div>
 </div>
 

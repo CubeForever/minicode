@@ -4,6 +4,11 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+# 覆盖率数据库与运行日志：本地产物，不入库
+.coverage
+.coverage.*
+wtdebug.log
+*.log
 # may contain your API key
 .minicode.json
 .demo-script.json

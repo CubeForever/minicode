@@ -190,6 +190,56 @@ for _d in ("minicode", "tests", "scripts"):
 check("全仓 Python 文件 ast 可解析（heredoc 转义污染拦截）", not _broken,
       f"{len(_broken)} 个文件语法损坏: {_broken[:3]}")
 
+# ---------- 12. 被跟踪的构建产物 / 日志（v0.27） ----------
+# 背景:.coverage 与 wtdebug.log 曾被 git 跟踪。产物入库不会让任何测试失败,
+# 只会在无声中污染仓库——这类漂移没有"自然报错",只能靠门禁。
+# 判定用 git ls-files(而非文件系统),确保检查的是"入库的"而非"存在的"。
+_ARTIFACT_PATTERNS = (
+    re.compile(r"(^|/)\.coverage(\.|$)"),
+    re.compile(r"\.log$"),
+    re.compile(r"(^|/)__pycache__/"),
+    re.compile(r"\.pyc$"),
+    re.compile(r"(^|/)(dist|build)/"),
+    re.compile(r"\.egg-info/"),
+)
+try:
+    _tracked = subprocess.run(["git", "ls-files"], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=60)
+    if _tracked.returncode == 0:
+        _junk = [f for f in _tracked.stdout.splitlines() if f.strip()
+                 and any(rx.search(f.replace("\\", "/"))
+                         for rx in _ARTIFACT_PATTERNS)]
+        check("无构建产物 / 日志被 git 跟踪", not _junk,
+              f"{len(_junk)} 个产物入库: {_junk[:5]}")
+    else:
+        check("无构建产物 / 日志被 git 跟踪", False,
+              f"git ls-files 失败: {_tracked.stderr[:120]}")
+except (OSError, subprocess.SubprocessError) as _e:
+    check("无构建产物 / 日志被 git 跟踪", False, f"无法执行 git: {_e}")
+
+# ---------- 13. 文档承诺的文件必须存在（v0.27） ----------
+# 背景:CONTRIBUTING 写「安全漏洞不要开公开 issue,按 README 安全章节联系
+# 维护者」,但仓库里没有 SECURITY.md、README 也没有任何私下上报渠道——
+# 承诺指向一个不存在的入口,读者照做就会卡住(要么无处可报,要么被迫
+# 公开漏洞)。文档承诺与仓库事实的漂移,和"测试数写错"是同一类问题。
+#
+# 判定不能靠 `"SECURITY" in contrib` 这种字面匹配:原文根本没出现
+# SECURITY 字样,那样写会在缺陷存在时静默通过——空过的门禁比没有门禁
+# 更危险(它给出"已检查"的假信号)。改为按**语义承诺**判定:
+# 只要 CONTRIBUTING 要求读者走非公开渠道上报安全问题,就必须存在
+# SECURITY.md 提供该渠道。
+_promised = []
+_contrib_text = contrib
+_asks_private_report = any(k in _contrib_text for k in
+                           ("安全漏洞", "漏洞不要开公开", "私下上报", "security"))
+if _asks_private_report and not (ROOT / "SECURITY.md").is_file():
+    _promised.append("SECURITY.md（CONTRIBUTING 要求私下上报安全问题,"
+                     "但仓库未提供渠道）")
+for _name in ("README.md", "LICENSE", "CONTRIBUTING.md", "CHANGELOG.md"):
+    if not (ROOT / _name).is_file():
+        _promised.append(_name)
+check("文档承诺的文件均存在", not _promised, f"缺失: {_promised}")
+
 # ---------- 结果 ----------
 print()
 if FAILURES:
