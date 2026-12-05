@@ -16,7 +16,6 @@ import json
 import re
 import secrets
 import shutil
-import sys
 import threading
 import time
 import uuid
@@ -931,50 +930,14 @@ class WebUIServer:
                 cfg, agent._prompt_cwd, agent._custom_agents)
             return {"output": f"输出风格：{style}"}
         if name == "doctor":
-            import shutil as _shutil
-            from .lineinput import HAS_READLINE
-            rows = [f"python      {sys.version_info.major}.{sys.version_info.minor}"
-                    f".{sys.version_info.micro}"]
-            shell_ok = bool(_shutil.which(cfg.shell_name)) if cfg.shell_name != "cmd" \
-                else bool(_shutil.which("cmd"))
-            rows.append(f"shell       {cfg.shell_name} {'✓' if shell_ok else '✗'}")
-            rows.append(f"api_key     {'已配置' if cfg.api_key else '未配置'}")
-            rows.append(f"model       {cfg.model} @ {cfg.base_url or '（默认）'}")
-            ctx_file = next((n for n in ("MINICODE.md", "AGENTS.md", "CLAUDE.md")
-                             if (cfg.cwd / n).exists()), None)
-            rows.append(f"项目记忆    {ctx_file or '未找到（/init 可生成）'}")
-            rows.append(f"tab 补全    {'可用' if HAS_READLINE else '不可用'}")
-            if agent.mcp is not None:
-                for n, c in agent.mcp.clients.items():
-                    rows.append(f"mcp:{n}     {c.status}"
-                                + (f" ({len(c.tools)} tools)" if c.status == "connected" else ""))
-            return {"output": "\n".join(rows)}
+            from .diagnostics import doctor_rows
+            return {"output": "\n".join(
+                f"{'✓' if ok else '✗'} {k:<14} {v}"
+                for k, v, ok in doctor_rows(agent))}
         if name == "stats":
-            import json as _json
+            from .diagnostics import format_stats, stats_summary
             from .session import SESSIONS_DIR
-            files = list(SESSIONS_DIR.glob("*.json"))
-            total_msgs = total_tools = errors = 0
-            tool_counts = {}
-            for f in files:
-                try:
-                    d = _json.loads(f.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                for m in d.get("messages", []):
-                    total_msgs += 1
-                    if m.get("role") == "tool":
-                        total_tools += 1
-                        n = m.get("name") or "?"
-                        tool_counts[n] = tool_counts.get(n, 0) + 1
-                        if m.get("is_error"):
-                            errors += 1
-            rate = (errors / total_tools * 100) if total_tools else 0
-            top = sorted(tool_counts.items(), key=lambda kv: -kv[1])[:5]
-            lines = [f"会话 {len(files)} · 消息 {total_msgs} · 工具调用 {total_tools}"
-                     f" · 工具错误 {errors}（错误率 {rate:.1f}%）"]
-            if top:
-                lines.append("最常用工具：" + "、".join(f"{n}×{c}" for n, c in top))
-            return {"output": "\n".join(lines)}
+            return {"output": format_stats(stats_summary(SESSIONS_DIR))}
         if name == "help":
             return {"output": "\n".join(
                 "/mode /undo /rewind /diff /limit /reasoning /cost /context "

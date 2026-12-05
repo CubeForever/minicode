@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.26.5 (2026-12-05)
+
+**P0:serve 模式静默丢失整条回合链路**（旧审查报告 P0-1，2026-10-03 记录，当时漏修）
+
+`server.py` 此前直接调 `agent.run_turn()`，绕过 `cli._run_turn`。导致通过 HTTP API 驱动的智能体比 REPL 用户**弱一档且毫无提示**：
+
+- `user_prompt_submit` hook —— 可拦截提示词的**安全钩子**完全失效
+- `stop` / `turn_end` hook 不触发
+- `_after_turn` 全丢：会话不落盘（API 跑的会话无法 `-c` / `--resume` 恢复）、无 microcompaction、无自动压缩、无 token 统计
+- `_postmortem` 丢失：失败教训不进项目大脑
+- `_self_verify` 丢失：**自检门禁（项目三项独创之一）在 serve 模式不生效**
+- `_maybe_autoskill` 丢失：经验引擎不工作
+
+同类缺陷在 `-p` 模式已修过（cli.py 注释「-p 此前跳过回合收尾」），serve 是最后一个漏网点；Web UI 一直是对的（其注释明确写「复用 REPL 的 _run_turn」）。
+
+修法：serve 改走 `cli._run_turn`，并把被其吞掉的异常按 status 重新映射为 HTTP 语义（`error` → 500、`blocked` → 403），保证调用方仍能区分成功与失败。新增 8 项测试（真实 Agent，非 stub），变异验证确认缺陷版本下 4 项失败。
+
+**P1:终端 / Web 命令双实现漂移**（旧审查报告 P1-1，当时未修）
+
+`/doctor` 与 `/stats` 在 cli.py 与 webui.py 各有一份实现且已漂移：Web 版 `/doctor` 缺 `provider` 与 `sessions 目录可写` 两项检查。
+
+修法不是"补上缺的两项"（下次还会漂），而是**消除双实现**：采集逻辑收敛到新模块 `minicode/diagnostics.py`，两端只做渲染（终端要 ANSI 着色、Web 要纯文本）。新增一致性测试钉住"两端检查项相同"——把某一端改回独立实现即失败（已变异验证）。净减 78 行。
+
+顺带修两个真实缺陷：
+- `/doctor` 的项目记忆检查用 `Path.cwd()` 而非 `cfg.cwd`——Web/serve 切换工作区后进程 cwd 与 agent 工作目录不同，会检查错目录并误报"未找到项目记忆"
+- `cli._stats` 用导入时绑定的 `SESSIONS_DIR` 快照，测试夹具 monkeypatch `session.SESSIONS_DIR` 不生效（webui 全程用 `session_mod.SESSIONS_DIR`，两端不一致）
+
+**P2:智能体工作日志移出公开仓库**
+- `.workbuddy/memory/*.md` 是 WorkBuddy 内部工作日志（本地绝对路径 / 环境版本 / 内部审查结论），与项目无关。本地文件保留，仅取消跟踪
+- 新增一致性检查「智能体工作日志未入库」：`.gitignore` 只影响**未跟踪**文件，对已入库文件无效，真正防复发的是推送前检查（已反向验证：`git add -f` 后即报红）
+
+测试 451 项（+16）。一致性检查 27 项全绿。ruff 通过。
+
 ## 0.26.4 (2026-12-05)
 
 可信度修复 + 门禁加固 + Web 会话检索。**本版起因是实测发现 main 分支的一致性门禁是红的**——README 声明 426 项测试、实际 435 项，而 CI 从未报红，因为漂移的来源（孤儿测试文件）根本不在 CI 的视野里。

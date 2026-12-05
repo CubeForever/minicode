@@ -21,7 +21,7 @@ from .config import apply_restricted_config, load_config
 from .llm import LLMError, make_provider
 from .mcp import MCP_INLINE_LIMIT, McpManager, McpSearchTool
 from .prompts import SUBAGENT_PROMPT, REVIEW_PROMPT
-from .session import SESSIONS_DIR, Session
+from .session import Session
 from .tools import build_registry
 from .tools.base import ToolContext, ToolError, ToolRegistry
 from .tools.shell import ShellState, detect_shell
@@ -585,29 +585,14 @@ def _parse_size(text: str):
 
 
 def _stats(ui: UI) -> None:
-    import json as _json
-    files = list(SESSIONS_DIR.glob("*.json"))
-    total_msgs = total_tools = errors = 0
-    tool_counts = {}
-    for f in files:
-        try:
-            d = _json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for m in d.get("messages", []):
-            total_msgs += 1
-            if m.get("role") == "tool":
-                total_tools += 1
-                n = m.get("name") or "?"
-                tool_counts[n] = tool_counts.get(n, 0) + 1
-                if m.get("is_error"):
-                    errors += 1
-    ui.plain(f"  会话 {len(files)} · 消息 {total_msgs} · 工具调用 {total_tools} · "
-             f"工具错误 {errors}（错误率 "
-             f"{(errors / total_tools * 100 if total_tools else 0):.1f}%）")
-    top = sorted(tool_counts.items(), key=lambda kv: -kv[1])[:5]
-    if top:
-        ui.plain("  最常用工具：" + "、".join(f"{n}×{c}" for n, c in top))
+    # 调用时读取 session.SESSIONS_DIR,而非用导入时绑定的模块级名字:
+    # 后者是导入瞬间的快照,测试夹具 monkeypatch session.SESSIONS_DIR 时
+    # 不会生效——/stats 会去读真实的 ~/.minicode/sessions。
+    # webui.py 全程用 session_mod.SESSIONS_DIR,两端保持一致。
+    from . import session as _sess
+    from .diagnostics import format_stats, stats_summary
+    ui.plain("  " + format_stats(stats_summary(_sess.SESSIONS_DIR))
+             .replace("\n", "\n  "))
 
 
 def _git_commit(agent: Agent, ui: UI, arg: str) -> None:
@@ -682,35 +667,8 @@ def _print_models(provider, cfg, ui: UI) -> None:
 
 
 def _doctor(agent: Agent, ui: UI) -> None:
-    cfg = agent.config
-    rows = []  # (label, value, ok)
-    rows.append(("python", f"{sys.version_info.major}.{sys.version_info.minor}."
-                           f"{sys.version_info.micro}", True))
-    shell = cfg.shell_name
-    found = bool(shutil.which(shell) if shell != "cmd" else shutil.which("cmd"))
-    rows.append(("shell", shell, found))
-    rows.append(("api_key", "已配置" if cfg.api_key else "未配置", bool(cfg.api_key)))
-    rows.append(("base_url", cfg.base_url or "（默认）", True))
-    rows.append(("model", cfg.model, True))
-    rows.append(("provider", cfg.provider, True))
-    try:
-        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-        rows.append(("sessions 目录", f"{SESSIONS_DIR} 可写", True))
-    except OSError as e:
-        rows.append(("sessions 目录", f"不可写：{e}", False))
-    ctx_file = next((n for n in ("MINICODE.md", "AGENTS.md", "CLAUDE.md")
-                     if (Path.cwd() / n).exists()), None)
-    rows.append(("项目记忆", ctx_file or "未找到（/init 可生成）", bool(ctx_file)))
-    from .lineinput import HAS_READLINE
-    rows.append(("tab 补全", "可用" if HAS_READLINE
-                 else "不可用（Windows 可 pip install pyreadline3）", HAS_READLINE))
-    if agent.mcp is not None:
-        for name, c in agent.mcp.clients.items():
-            ok = c.status == "connected"
-            rows.append((f"mcp:{name}",
-                         c.status + (f" ({len(c.tools)} tools)" if ok else "")
-                         + (f" — {c.error}" if c.error else ""), ok))
-    for k, v, ok in rows:
+    from .diagnostics import doctor_rows
+    for k, v, ok in doctor_rows(agent):
         mark = green("✓") if ok else red("✗")
         ui.plain(f"  {mark} {k:<14} {v}")
 
@@ -1271,7 +1229,8 @@ def _command(line: str, agent: Agent, ui: UI, prompt_cwd: Path) -> bool:
         ui.plain(f"  messages  {len(s.messages)}   checkpoints  "
                  f"{len(agent.checkpoints.entries) if agent.checkpoints else 0}")
         ui.plain(f"  context   ~{s.context_tokens():,} tokens (limit {agent.config.context_limit:,})")
-        ui.plain(f"  sessions  {SESSIONS_DIR}")
+        from . import session as _sess_mod
+        ui.plain(f"  sessions  {_sess_mod.SESSIONS_DIR}")
     elif name == "/resume":
         _resume(agent, ui)
     elif name == "/export":

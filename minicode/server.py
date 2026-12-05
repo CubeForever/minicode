@@ -80,6 +80,8 @@ class MinicodeServer:
                     try:
                         result = outer._run_turn(prompt, bool(body.get("yolo")))
                         return self._json(200, result)
+                    except PermissionError as e:
+                        return self._json(403, {"error": str(e)})
                     except Exception as e:  # never leave the client with no response
                         import logging
                         logging.getLogger("minicode.server").exception("turn crashed")
@@ -124,15 +126,39 @@ class MinicodeServer:
             self.busy = False
 
     def _run_turn(self, prompt: str, yolo: bool) -> dict:
+        """跑一个回合，生命周期与 REPL / Web UI 完全一致。
+
+        v0.26.5 修复(旧审查报告 P0-1,当时漏修):此前直接调 `agent.run_turn()`,
+        绕过了 `cli._run_turn`,导致 serve 模式静默丢失整条回合链路——
+          - user_prompt_submit hook(可拦截提示词的安全钩子)
+          - stop / turn_end hook
+          - _after_turn:会话落盘、microcompaction、自动压缩、token 统计
+          - _postmortem:失败教训写入项目大脑
+          - _self_verify:自检门禁(项目三项独创之一)
+          - _maybe_autoskill:经验引擎
+        即 API 调用方拿到的智能体比 REPL 用户**弱一档**,且毫无提示。
+        同类缺陷在 `-p` 模式已修过(cli.py 注释「-p 此前跳过回合收尾」),
+        serve 是最后一个漏网点。
+
+        HTTP 语义不能被 _run_turn 的"保持 REPL 存活"兜底吞掉:_run_turn 会
+        捕获所有异常并返回 status="error",这里把 error 重新映射为 500,
+        让调用方仍能区分"成功"与"回合失败"。
+        """
+        from .cli import _run_turn as _cli_run_turn
         agent = self.agent
         prev_mode = agent.config.mode
         if yolo:
             agent.config.mode = "full-access"
         try:
-            agent.run_turn(prompt)
+            status = _cli_run_turn(agent, prompt)
+            if status == "error":
+                raise RuntimeError("回合执行失败（详见服务端日志）")
+            if status == "blocked":
+                raise PermissionError("提示词被 user_prompt_submit hook 拦截")
             last = next((m for m in reversed(agent.session.messages)
                          if m.get("role") == "assistant" and m.get("content")), {})
             return {"result": last.get("content") or "",
+                    "status": status,
                     "messages": len(agent.session.messages),
                     "usage": agent.session.total_usage}
         finally:

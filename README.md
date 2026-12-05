@@ -2,7 +2,7 @@
 
 终端里的编码智能体，能力对标 Claude Code / Codex CLI，并有三项独创设计。**零第三方依赖**（纯 Python 标准库，≥ 3.9），适配所有 OpenAI 兼容 API（GLM / DeepSeek / Kimi / Qwen / OpenAI / Ollama / 各类中转站）与 Anthropic API。
 
-当前状态：**v0.26.4 · 24 个内置工具 · 并行多子智能体 · 终端 REPL + 浏览器 Web 界面（会话/工作区/模型配置/扩展全管理） · 435 项自动化测试 · CI 矩阵 9/9 全绿（ubuntu/macos/windows × Python 3.9/3.10/3.12） · MIT 开源**
+当前状态：**v0.26.5 · 24 个内置工具 · 并行多子智能体 · 终端 REPL + 浏览器 Web 界面（会话/工作区/模型配置/扩展全管理） · 451 项自动化测试 · CI 矩阵 9/9 全绿（ubuntu/macos/windows × Python 3.9/3.10/3.12） · MIT 开源**
 
 ## 它能做什么
 
@@ -226,6 +226,7 @@ minicode/
 ├── install.py      扩展包安装（git / 本地目录 → .minicode）
 ├── market.py       扩展市场索引（只读目录）
 ├── plans.py        计划存档管理
+├── diagnostics.py  诊断采集（/doctor /stats 终端与 Web 共用，防双实现漂移）
 ├── server.py       serve 模式（headless 本地 HTTP API）
 ├── webui.py        Web 界面（SSE 事件流 + 浏览器内确认 + cookie 鉴权）
 ├── web/            前端静态资源（原生 HTML/CSS/JS，零构建）
@@ -240,7 +241,7 @@ minicode/
 ## 测试
 
 ```bash
-python -m pytest tests -q    # 435 项，覆盖协议解析/工具/安全/全功能链路/Web 界面
+python -m pytest tests -q    # 451 项，覆盖协议解析/工具/安全/全功能链路/Web 界面
 ```
 
 ## 安全与信任边界（使用前必读）
