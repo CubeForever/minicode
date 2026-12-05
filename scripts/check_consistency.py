@@ -240,6 +240,30 @@ for _name in ("README.md", "LICENSE", "CONTRIBUTING.md", "CHANGELOG.md"):
         _promised.append(_name)
 check("文档承诺的文件均存在", not _promised, f"缺失: {_promised}")
 
+# ---------- 14. 智能体工作日志不得入库（v0.26.5） ----------
+# 背景:.workbuddy/memory/*.md 曾被跟踪并推送。内容是智能体的内部工作日志
+# (本地绝对路径/环境版本/内部审查结论),与项目本身无关——公开仓库只应包含
+# 项目相关文件。
+#
+# 为什么 .gitignore 不够:gitignore 只影响**未跟踪**文件。对已经入库的文件,
+# 改 .gitignore 不会让它停止被跟踪——必须 git rm --cached,且此后任何
+# `git add -A` 都不会重新加入。真正能防复发的是这条门禁:它在每次推送前
+# 检查"是否又被跟踪了",把"记得别加"变成机器约束。
+# (与第 12 项同源:产物/日志入库不会让任何测试失败,只能靠门禁。)
+try:
+    _tracked2 = subprocess.run(["git", "ls-files"], cwd=str(ROOT),
+                               capture_output=True, text=True, timeout=60)
+    if _tracked2.returncode == 0:
+        _agent_logs = [f for f in _tracked2.stdout.splitlines()
+                       if f.strip().replace("\\", "/").startswith(".workbuddy/")]
+        check("智能体工作日志未入库（.workbuddy/）", not _agent_logs,
+              f"{len(_agent_logs)} 个工作日志被跟踪: {_agent_logs[:5]}")
+    else:
+        check("智能体工作日志未入库（.workbuddy/）", False,
+              f"git ls-files 失败: {_tracked2.stderr[:120]}")
+except (OSError, subprocess.SubprocessError) as _e:
+    check("智能体工作日志未入库（.workbuddy/）", False, f"无法执行 git: {_e}")
+
 # ---------- 结果 ----------
 print()
 if FAILURES:
