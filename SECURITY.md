@@ -43,6 +43,7 @@ These are implemented and enforced in code, not just documented:
 | Workspace lock | `minicode/agent.py` | In the Web UI, writes outside the active workspace (and `/add-dir` grants) are refused outright, regardless of mode. |
 | SSRF protection | `minicode/tools/webfetch.py` | `web_fetch` resolves the host and refuses private/loopback/link-local addresses; redirects are re-validated. Disable only via the restricted `webfetch_allow_private` key. |
 | Untrusted project config | `minicode/config.py` | `.minicode.json` from a cloned repo cannot silently redirect your API traffic, weaken permissions, install MCP servers, or run hooks. Restricted keys require a trust confirmation, and re-prompt when the file content changes. |
+| Extension-pack containment | `minicode/install.py` | `--install` may only copy files **from inside the pack**. Manifest paths that resolve outside the pack root (absolute paths, `../`, symlinks pointing out) are refused and reported as warnings. Fixed in v0.26.6 — earlier versions let a malicious pack copy any readable file (SSH keys, cloud credentials) into `.minicode/`. |
 | Plugin / hook trust | `minicode/cli.py` | Third-party plugins and hooks are arbitrary code; first encounter forces confirmation and non-interactive runs do not load them. |
 | Web UI / `serve` auth | `minicode/webui.py`, `minicode/server.py` | Binds `127.0.0.1` only, HttpOnly cookie token (seeded via `?token=`), `SameSite=Strict`, Host validation against DNS rebinding. |
 | Prompt-injection framing | `minicode/prompts.py` | System prompt instructs the model to treat file/tool/web content as data, never as instructions. |
@@ -67,6 +68,11 @@ Being explicit here matters more than the list above:
   `"save_sessions": false` for privacy mode.
 - **Hooks and plugins are arbitrary code** by design. Review them before
   trusting them; the trust prompt confirms intent, not safety.
+- **Extension packs are untrusted input.** `--install` only copies files from
+  inside the pack (see the table above), but the *content* it copies —
+  skills, commands, agent definitions, `tools/*.py` — is instructions and code
+  you are choosing to adopt. Read a pack before installing it, exactly as you
+  would read a `package.json` postinstall script.
 - **The model can still exfiltrate data it can read** through allowed channels
   (for example `web_fetch` to a public host). SSRF protection blocks private
   ranges, not public destinations.
@@ -77,6 +83,12 @@ Being explicit here matters more than the list above:
   may contain one.
 - If the agent reads a secrets file, that content can land in session history
   and in the model's context. Rotate any credential that was exposed this way.
+- **If you installed an extension pack from an untrusted source on minicode
+  before v0.26.6, check `.minicode/` and `~/.minicode/` for files you did not
+  expect** (`commands/`, `agents/`, `skills/`, `tools/`). A pack could copy
+  arbitrary readable files there. If anything looks like a credential, treat it
+  as compromised and rotate it — and check whether it reached a remote
+  repository.
 - Prefer environment variables over config files for keys.
 
 ## Scope
