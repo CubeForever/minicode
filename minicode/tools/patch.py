@@ -19,8 +19,8 @@ from __future__ import annotations
 import difflib
 
 from .base import Tool, ToolContext, ToolError
-from .fs import (_note_read, _require_read, _resolve, _read_text_normalized,
-                 _write_text_nl)
+from .fs import (_note_read, _require_editable, _require_read, _resolve,
+                 _read_text_normalized, _write_text_nl)
 
 
 def _parse_patch(patch: str) -> list:
@@ -172,6 +172,7 @@ class ApplyPatchTool(Tool):
         newlines = {}
         for p, o in resolved:
             if o["action"] == "update":
+                _require_editable(p)   # 超大文件:拒绝而非 OOM(同 edit_file)
                 originals[p], newlines[p] = _read_text_normalized(p)
                 _apply_update(originals[p], o["hunks"], o["path"])
 

@@ -43,6 +43,56 @@ def _read_text(p: Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+# 全量读取的上限。read_file 是 kind="read"(自动批准、从不确认),却把整个
+# 文件 read_bytes → decode → splitlines,只为了取 2000 行。实测 44MB 日志
+# 会物化 70 万个字符串对象;数百 MB 的文件足以让进程 OOM——而模型完全
+# 可以让它去读一个大日志。超过此阈值改走流式(MEM_BOUNDED_READ)。
+FULL_READ_LIMIT = 8 * 1024 * 1024
+
+
+def _count_and_slice(p: Path, offset: int, limit: int):
+    """流式读取:只物化需要的行切片,同时给出精确总行数。
+
+    与 `_read_text().splitlines()` 的唯一语义差异:这里按 `\\n` 切分,
+    而 `splitlines()` 还会在 \\v / \\f / \\u2028 等 Unicode 行边界切分。
+    对源码与日志无差别;极小概率的差异远小于 OOM 的代价,且仅作用于
+    超过 FULL_READ_LIMIT 的文件(正常源码永远走全量路径)。
+
+    二进制检测与全量路径一致(前 8192 字节含 NUL 即拒绝),保证同一文件
+    走哪条路径都不会给出不同结论。
+    """
+    sel: list = []
+    total = 0
+    with open(p, "rb") as f:
+        head = f.read(8192)
+        if b"\x00" in head:
+            raise ToolError(f"binary file: {p.name} (cannot display)")
+        f.seek(0)
+        for raw in f:
+            total += 1
+            if offset <= total < offset + limit:
+                sel.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+    return sel, total
+
+
+def _require_editable(p: Path) -> None:
+    """edit_file / apply_patch 需要全量读入才能做锚点匹配——超大文件会 OOM。
+    与其让进程被撑爆,不如明确拒绝并给出可行替代(模型能据此改道)。"""
+    try:
+        size = p.stat().st_size
+    except OSError:
+        return
+    if size <= FULL_READ_LIMIT:
+        return
+    rel = p.name
+    raise ToolError(
+        f"{rel} 有 {size // 1024 // 1024} MB,超过编辑上限 "
+        f"({FULL_READ_LIMIT // 1024 // 1024} MB)。edit_file / apply_patch 需要"
+        "全量读入才能做锚点匹配,继续会耗尽内存。替代方案:用 read_file 配合 "
+        "offset/limit 定位,再用 bash(sed -i / head / tail)做局部修改;"
+        "或把文件拆小后再编辑。")
+
+
 def _read_text_normalized(p: Path) -> tuple:
     """Read text and normalize CRLF -> LF for matching. Returns
     (text, newline_style) so writes can restore the original style.
@@ -134,11 +184,6 @@ class ReadFileTool(Tool):
                 {"type": "text", "text": f"Image file {_rel(ctx, p)} "
                                          f"({len(data)} bytes, {media})."},
             ]}
-        lines = _read_text(p).splitlines()
-        _note_read(ctx, p)
-        total = len(lines)
-        if total == 0:
-            return "(empty file)"
         try:
             offset = max(1, int(args.get("offset") or 1))
         except (TypeError, ValueError):
@@ -147,6 +192,34 @@ class ReadFileTool(Tool):
             limit = min(2000, max(1, int(args.get("limit") or 2000)))
         except (TypeError, ValueError):
             limit = 2000
+        # 大文件走流式,避免把整个文件物化成字符串列表(见 _count_and_slice)。
+        # 阈值内保持原语义(精确 total + splitlines 的完整行边界行为)。
+        try:
+            too_big = p.stat().st_size > FULL_READ_LIMIT
+        except OSError:
+            too_big = False
+        if too_big:
+            sel, total = _count_and_slice(p, offset, limit)
+            _note_read(ctx, p)
+            if total == 0:
+                return "(empty file)"
+            if not sel:
+                return (f"(offset {offset} is beyond end of file; "
+                        f"total {total} lines)")
+            out = []
+            for i, line in enumerate(sel, start=offset):
+                if len(line) > 2000:
+                    line = line[:2000] + " …[line truncated]"
+                out.append(f"{i:>6}\t{line}")
+            out.append(f"\n[file is {p.stat().st_size // 1024 // 1024} MB — read "
+                       f"streamed; showing lines {offset}-"
+                       f"{offset + len(sel) - 1} of {total}]")
+            return "\n".join(out)
+        lines = _read_text(p).splitlines()
+        _note_read(ctx, p)
+        total = len(lines)
+        if total == 0:
+            return "(empty file)"
         sel = lines[offset - 1: offset - 1 + limit]
         if not sel:
             return f"(offset {offset} is beyond end of file; total {total} lines)"
@@ -273,6 +346,7 @@ class EditFileTool(Tool):
         if old == new:
             raise ToolError("old_string and new_string are identical")
         _require_read(ctx, p, "edit_file")   # 硬性 read-before-edit
+        _require_editable(p)                 # 超大文件:拒绝而非 OOM
         text, newline = _read_text_normalized(p)
         replace_all = bool(args.get("replace_all"))
         line_hint = None
