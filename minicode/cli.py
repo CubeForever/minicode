@@ -1550,8 +1550,14 @@ def main(argv=None) -> int:
             if hit is None:
                 ui.error(f"{source!r} 不是本地目录 / git 地址，市场里也没有这个包名")
                 return 1
-            ui.info(f"已从市场解析：{hit['name']} → {hit['source']}")
-            source = hit["source"]
+            # 市场解析出的 source 来自远端索引(不可信):必须过安全校验,
+            # 而用户手输的 --install <git 地址> 不受此限制(见 assert_safe_pack_source)
+            try:
+                source = market.assert_safe_pack_source(hit["source"])
+            except market.UnsafeSourceError as e:
+                ui.error(f"拒绝安装 {hit['name']!r}：{e}")
+                return 1
+            ui.info(f"已从市场解析：{hit['name']} → {source}")
         try:
             report = install_pack(source, cwd, user=args.user,
                                   force=args.force)

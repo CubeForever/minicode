@@ -96,6 +96,46 @@ def resolve_from_user_config(name: str) -> Optional[dict]:
     return resolve_pack(SimpleNamespace(marketplaces=urls), name)
 
 
+class UnsafeSourceError(MarketError):
+    """市场解析出的安装源未通过安全校验。"""
+
+
+def assert_safe_pack_source(source: str) -> str:
+    """校验**市场解析出的**安装源,返回可用的 source。
+
+    v0.26.7 安全加固:此前索引 URL 走 SSRF 守卫(`fetch_index` 里的
+    `_assert_public_host`),但索引**内容**里的 `source` 字段完全没有校验,
+    直接传给 `git clone`。于是被篡改/恶意的索引可以让
+    `minicode --install <包名>` 向内网明文 http 主机发起请求(SSRF),
+    并从攻击者控制的地址拉取扩展内容(供应链投毒)。实测:索引里写
+    `source: http://192.168.1.10/internal-git/evil.git` 即可。
+
+    规则:市场解析的源必须是 **https 公网地址**(与索引自身同等标准),
+    或本地路径(用户自己机器上的目录,不存在 SSRF 问题)。
+
+    刻意**不**作用于用户手输的 `--install <git 地址>`:那是用户自己的
+    显式选择,内网自建 GitLab / http 仓库是合法用法。此函数只在"包名经
+    市场解析"这条路径上调用——那条路径的源来自远端,不是用户输入。
+    """
+    src = str(source or "").strip()
+    if not src:
+        raise UnsafeSourceError("扩展包缺少 source")
+    p = Path(src).expanduser()
+    if p.exists() or src.startswith(("file://", "./", "../")):
+        return src                      # 本地路径:无 SSRF 面
+    if not src.startswith("https://"):
+        raise UnsafeSourceError(
+            f"市场解析的安装源必须是 https 地址或本地路径：{src!r}"
+            "（索引内容不可信——不接受明文 http / ssh / git@ 等传输，"
+            "防止 SSRF 与中间人投毒）")
+    from .tools.webfetch import _assert_public_host
+    try:
+        _assert_public_host(src, allow_private=False)
+    except Exception as e:
+        raise UnsafeSourceError(f"市场解析的安装源指向非公网地址：{src!r}（{e}）")
+    return src
+
+
 def format_market(packs: List[dict]) -> str:
     if not packs:
         return "市场里暂时没有可安装的扩展包。"
